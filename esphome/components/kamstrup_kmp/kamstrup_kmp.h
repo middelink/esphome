@@ -82,6 +82,19 @@ class KamstrupKMPComponent final : public PollingComponent, public uart::UARTDev
   }
 
  protected:
+  // Non-blocking RX state machine
+  enum class State : uint8_t {
+    STATE_IDLE,
+    STATE_SEARCHING,
+    STATE_READING,
+    STATE_READ_ESCAPE,
+  };
+  static constexpr size_t RX_BUFFER_SIZE = 32;
+  State state_{State::STATE_IDLE};
+  StaticVector<uint8_t, RX_BUFFER_SIZE> rx_buffer_;
+  uint32_t last_read_time_{0};
+  uint16_t current_command_{0};
+
   struct CustomSensor {
     sensor::Sensor *sensor;
     uint16_t command;
@@ -93,13 +106,8 @@ class KamstrupKMPComponent final : public PollingComponent, public uart::UARTDev
 
   // Methods
 
-  // Sends a command to the meter and receives its response
+  // Sends a command to the meter, the response is handled by loop()
   void send_command_(uint16_t command);
-  // Sends a message to the meter. A prefix/suffix and CRC are added
-  void send_message_(const uint8_t *msg, int msg_len);
-  // Clears and data that might be in the UART Rx buffer
-  // Reads and validates the response to a send command
-  void read_command_(uint16_t command);
   // Parses a received message
   void parse_command_message_(uint16_t command, const uint8_t *msg, int msg_len);
   // Sets the received value to the correct sensor
