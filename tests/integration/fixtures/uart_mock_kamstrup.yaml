@@ -1,5 +1,13 @@
 esphome:
   name: uart-mock-kamstrup-test
+  # As this is a PollingComponent, it will start automaticly running its
+  # update() and therefore quering uart_mock before the scenario started,
+  # creating havoc in the state change detection. So we suspend
+  # immediately and only do a one-time update when the test starts.
+  on_boot:
+    - priority: -100.0
+      then:
+        - component.suspend: sut
 
 host:
 api:
@@ -11,14 +19,16 @@ external_components:
       type: local
       path: EXTERNAL_COMPONENT_PATH
 
+# Dummy uart entry to satisfy modbus's DEPENDENCIES = ["uart"]
+# The actual UART bus used is the uart_mock component below
 uart:
   baud_rate: 1200
   port: /dev/null
-  stop_bits: 2
 
 uart_mock:
   - id: virtual_uart_kamstrup
     baud_rate: 1200
+    stop_bits: 2
     rx_full_threshold: 120
     rx_timeout: 2
     auto_start: false
@@ -32,28 +42,57 @@ uart_mock:
         inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x4A, 0x29, 0x04, 0x00,
                     0x00, 0x00, 0x00, 0x21, 0xF0, 0x96, 0x0D]
 
-      - expect_tx: [0x80, 0x3F, 0x10, 0x01, 0x00, 0x44, 0x4D, 0xC0, 0x0D]
-        inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x44, 0x28, 0x04, 0x42,
-                    0x00, 0x02, 0x2B, 0xAD, 0x67, 0x75, 0x0D]
-
       - expect_tx: [0x80, 0x3F, 0x10, 0x01, 0x00, 0x50, 0x1F, 0x75, 0x0D]
         inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x50, 0x16, 0x04, 0x41,
                     0x00, 0x00, 0x00, 0x03, 0x30, 0x23, 0x0D]
-
-      - expect_tx: [0x80, 0x3F, 0x10, 0x01, 0x00, 0x56, 0x7F, 0xB3, 0x0D]
-        inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x56, 0x25, 0x02, 0x42,
-                    0x14, 0x38, 0x61, 0x3D, 0x0D]
-
-      - expect_tx: [0x80, 0x3F, 0x10, 0x01, 0x00, 0x57, 0x6F, 0x92, 0x0D]
-        inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x57, 0x25, 0x02, 0x42,
-                    0x11, 0xE3, 0xA1, 0x7E, 0x0D]
 
       - expect_tx: [0x80, 0x3F, 0x10, 0x01, 0x00, 0x59, 0x8E, 0x5C, 0x0D]
         inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x59, 0x26, 0x02, 0x42,
                     0x02, 0x4C, 0xDD, 0x2A, 0x0D]
 
+      # Custom command 0x0040: the exact TX match proves the request bytes are escaped
+      - expect_tx: [0x80, 0x3F, 0x10, 0x01, 0x00, 0x1B, 0xBF, 0x1B, 0xF2, 0x44, 0x0D]
+        inject_rx: [0x40, 0x3F, 0x10, 0x00, 0x1B, 0xBF, 0x25, 0x02,
+                    0x42, 0x30, 0x39, 0x2C, 0x5B, 0x0D]
+    on_tx:
+      - then:
+          - lambda: |-
+              if (data.size() < 6) {
+                return;
+              }
+              if (data[4] == 0x00 && data[5] == 0x56) {
+                // temperature_1: echo the request first (as an echoing optical head
+                // does), then answer in three parts. Part 2 ends on an escape marker
+                // whose escaped byte only arrives in part 3.
+                static const std::vector<uint8_t> PART1 = {
+                    0x40, 0x3F, 0x10, 0x00, 0x56, 0x25};
+                static const std::vector<uint8_t> PART2 = {
+                    0x02, 0x42, 0x1B, 0xE4, 0x1B};
+                static const std::vector<uint8_t> PART3 = {
+                    0xBF, 0x8E, 0x9C, 0x0D};
+                id(virtual_uart_kamstrup).inject_to_rx_buffer(data);
+                id(virtual_uart_kamstrup).inject_to_rx_buffer(PART1);
+                id(virtual_uart_kamstrup).inject_to_rx_buffer_delayed(PART2, 40);
+                id(virtual_uart_kamstrup).inject_to_rx_buffer_delayed(PART3, 80);
+              } else if (data[4] == 0x00 && data[5] == 0x44) {
+                // volume: overflow the receive buffer first, then send a valid frame
+                static const std::vector<uint8_t> GARBAGE = {
+                    0x40, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+                    0x11};
+                static const std::vector<uint8_t> FRAME = {
+                    0x40, 0x3F, 0x10, 0x00, 0x44, 0x28, 0x04, 0x42, 0x00,
+                    0x02, 0x2B, 0xAD, 0x67, 0x75, 0x0D};
+                id(virtual_uart_kamstrup).inject_to_rx_buffer(GARBAGE);
+                id(virtual_uart_kamstrup).inject_to_rx_buffer_delayed(FRAME, 40);
+              }
+              // temp2 (0x0057): no response at all, the component must time out
+
 sensor:
   - platform: kamstrup_kmp
+    id: sut
     uart_id: virtual_uart_kamstrup
     update_interval: 60s
     heat_energy:
@@ -62,6 +101,8 @@ sensor:
       name: "power"
     temp1:
       name: "temperature_1"
+    temp2:
+      name: "temperature_2"
     temp_diff:
       name: "temperature_diff"
     flow:
@@ -71,6 +112,8 @@ sensor:
     custom:
       - name: "custom_59"
         command: 0x0059
+      - name: "custom_40"
+        command: 0x0040
 
 button:
   - platform: template
@@ -78,3 +121,5 @@ button:
     id: start_scenario_btn
     on_press:
       - lambda: "id(virtual_uart_kamstrup).start_scenario();"
+      # Run the sensor once.
+      - component.update: sut
